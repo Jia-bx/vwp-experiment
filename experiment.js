@@ -1,4 +1,5 @@
-// 本地预实验模板；不要直接用于正式收集。
+// VWP 线上预实验模板：请先填写 DataPipe Experiment ID。
+const DATAPIPE_ID = "VElnf3ROOuPe";
 const CONFIG = {fixation:500, preview:1000, audioWindow:4000, iti:500,
   validationRadius:150, validationThreshold:70, maxCalibrationAttempts:2};
 const POS = ['tl','tr','bl','br'];
@@ -9,7 +10,7 @@ const VAL_POINTS = [[25,25],[75,25],[25,75],[75,75],[50,50]];
 function calibrationLayout(active){document.body.classList.toggle('vwp-calibration-layout',active);}
 const selectors = POS.map(p=>'#'+p);
 const gaze = [{type:jsPsychExtensionWebgazer,params:{targets:selectors}}];
-let attempts=0, passed=false, started=false;
+let attempts=0, passed=false, started=false, completed=false;
 const pid = 'P-'+crypto.randomUUID();
 function stopCamera(){ try { window.webgazer.end(); } catch(e){ console.warn(e); } }
 function download(name, content, mime){
@@ -18,11 +19,11 @@ function download(name, content, mime){
   setTimeout(()=>URL.revokeObjectURL(url),10000);
 }
 function csvEscape(v){return '"'+String(v??'').replaceAll('"','""')+'"';}
-function exportRaw(jsPsych){
+function rawText(jsPsych){
   const all=jsPsych.data.get().values();
-  download(pid+'-raw.json',JSON.stringify({trials:all,interactions:jsPsych.data.getInteractionData().values()},null,2),'application/json');
+  return JSON.stringify({trials:all,interactions:jsPsych.data.getInteractionData().values()},null,2);
 }
-function exportCSV(jsPsych){
+function csvText(jsPsych){
   const all=jsPsych.data.get().values();
   const cols=['participant','item_id','phase','condition','segment','t_segment_ms','t_trial_ms','t_audio_approx_ms','t_critical_approx_ms','x','y','aoi','role','calibration_pass','trial_index'];
   const lines=[cols.join(',')];
@@ -37,7 +38,19 @@ function exportCSV(jsPsych){
       lines.push(vals.map(csvEscape).join(','));
     }
   }
-  download(pid+'-gaze.csv','\ufeff'+lines.join('\n'),'text/csv;charset=utf-8');
+  return lines.join('\n');
+}
+async function sendToDataPipe(file){
+  if(!DATAPIPE_ID.trim() || DATAPIPE_ID==='YOUR_EXPERIMENT_ID')throw Error('尚未配置 Experiment ID');
+  const body=JSON.stringify({experimentID:DATAPIPE_ID.trim(),filename:file.name,data:file.content});
+  if(new TextEncoder().encode(body).length>32*1024*1024)throw Error('文件超过 DataPipe 请求大小上限');
+  const response=await fetch('https://pipe.jspsych.org/api/data/',{
+    method:'POST',headers:{'Content-Type':'application/json'},body
+  });
+  if(response.status===201||response.status===202)return response.status;
+  let info={};try{info=await response.json();}catch(e){}
+  if(info.error==='FILE_EXISTS'||info.error==='OSF_FILE_EXISTS')throw Error('同名文件已存在，请研究者在存储端核对；不要改名重复提交');
+  throw Error(info.error||('HTTP '+response.status));
 }
 function page(html,choice='继续'){return {type:jsPsychHtmlButtonResponse,stimulus:html,choices:[choice]};}
 function timed(stimulus,duration,extra={}){return {type:jsPsychHtmlKeyboardResponse,stimulus,choices:'NO_KEYS',trial_duration:duration,...extra};}
@@ -57,17 +70,45 @@ async function main(){
     stopCamera();
     const el=jsPsych.getDisplayElement();
     if(!started){el.textContent='您已退出测试，未导出数据。';return;}
-    el.innerHTML='<h2>测试结束</h2><p>请分别点击下方两个按钮，下载并保留两份数据文件。</p><p><button class="jspsych-btn" id="save-json">下载原始数据（JSON）</button></p><p><button class="jspsych-btn" id="save-csv">下载眼动数据（CSV）</button></p><p id="save-status" role="status"></p><p>请在浏览器下载记录中确认两份文件均已保存，再关闭网页。</p>';
-    function requestExport(fn,format){
-      try {fn(jsPsych); el.querySelector('#save-status').textContent='已发起 '+format+' 下载请求，请检查浏览器下载记录。';}
-      catch(e){console.error(e);el.querySelector('#save-status').textContent=format+' 导出失败：'+e.message;}
+    const files=[
+      {name:pid+'-raw.json',content:rawText(jsPsych),mime:'application/json'},
+      {name:pid+'-gaze.csv',content:csvText(jsPsych),mime:'text/csv;charset=utf-8'}
+    ];
+    el.innerHTML='<h2>实验结束</h2><p id="upload-status" role="status"></p><p><button class="jspsych-btn" id="retry-upload" hidden>重试未成功的上传</button></p><p><button class="jspsych-btn" id="save-json">备用下载 JSON</button> <button class="jspsych-btn" id="save-csv">备用下载 CSV</button></p><p id="save-status" role="status"></p>';
+    const status=el.querySelector('#upload-status');
+    const retry=el.querySelector('#retry-upload');
+    const saved=new Map();
+    let busy=false;
+    function localFile(f){
+      try {download(f.name,(f.name.endsWith('.csv')?'\ufeff':'')+f.content,f.mime);el.querySelector('#save-status').textContent='已发起备用下载，请检查下载记录。';}
+      catch(e){el.querySelector('#save-status').textContent='下载失败：'+e.message;}
     }
-    el.querySelector('#save-json').onclick=()=>requestExport(exportRaw,'JSON');
-    el.querySelector('#save-csv').onclick=()=>requestExport(exportCSV,'CSV');
+    el.querySelector('#save-json').onclick=()=>localFile(files[0]);
+    el.querySelector('#save-csv').onclick=()=>localFile(files[1]);
+    async function upload(){
+      if(busy)return; busy=true;retry.hidden=true;
+      const errors=[];
+      for(const f of files){
+        if(saved.has(f.name))continue;
+        status.textContent='正在自动提交 '+f.name.split('-').slice(-1)[0]+'，请勿关闭网页。';
+        try {saved.set(f.name,await sendToDataPipe(f));}
+        catch(e){errors.push(f.name.split('-').slice(-1)[0]+': '+e.message);}
+      }
+      busy=false;
+      if(saved.size===files.length){
+        status.textContent=[...saved.values()].includes(202)?'两份数据均已提交，至少一份等待存储服务同步。感谢参与，可以关闭网页。':'两份数据已保存成功。感谢参与，可以关闭网页。';
+      }else{
+        status.textContent='未完成全部上传（'+saved.size+'/2）。'+errors.join('；')+'。请不要关闭网页，可重试或下载两份备用文件并联系研究者。';
+        retry.hidden=false;
+      }
+    }
+    retry.onclick=upload;
+    if(completed)void upload();
+    else status.textContent='实验未完整结束，未自动提交。如需保留测试记录，请使用备用下载。';
   }});
-  jsPsych.data.addProperties({participant:pid,study_version:'local-demo-1'});
+  jsPsych.data.addProperties({participant:pid,study_version:'datapipe-pilot-1'});
   const timeline=[];
-  timeline.push({type:jsPsychHtmlButtonResponse,stimulus:'<h2>VWP 本地技术测试</h2><p>接下来使用电脑摄像头估计注视位置。示例仅导出坐标和实验记录，不保存摄像头视频；不采集麦克风声音。</p><p>请在光线均匀的环境使用电脑，不要移动窗口或改变缩放。可随时关闭页面退出。</p>',choices:['同意并继续','退出'],on_finish:d=>{if(d.response===1)jsPsych.abortExperiment('您已退出测试。');else started=true;}});
+  timeline.push({type:jsPsychHtmlButtonResponse,stimulus:'<h2>VWP 线上预实验</h2><p>接下来使用电脑摄像头估计注视位置。本实验将注视坐标与实验记录通过 DataPipe 传送至研究者的存储空间，不上传摄像头视频；不采集麦克风声音。</p><p>请在光线均匀的环境使用电脑，不要移动窗口或改变缩放。可随时关闭页面退出。</p>',choices:['同意并继续','退出'],on_finish:d=>{if(d.response===1)jsPsych.abortExperiment('您已退出测试。');else started=true;}});
   timeline.push({type:jsPsychPreload,images:[...new Set(rows.flatMap(r=>ROLES.map(k=>r[k])))],audio:[...new Set(rows.map(r=>r.audio))],show_progress_bar:true,continue_after_error:false});
   timeline.push({type:jsPsychFullscreen,fullscreen_mode:true,message:'<p>进入全屏后，请勿调整窗口大小。</p>',button_label:'进入全屏'});
   timeline.push(page('<h2>摄像头授权</h2><p>请允许摄像头权限，并调整姿势，保持头部稳定。</p>'));
@@ -103,7 +144,7 @@ async function main(){
   practice.forEach((r,i)=>timeline.push(...buildTrial(r,(offset+i)%4)));
   timeline.push(page('<h2>正式流程测试</h2><p>请继续保持头部稳定，听语音并自然观看图片。</p>','开始'));
   mainRows.forEach((r,i)=>timeline.push(...buildTrial(r,(offset+i)%4)));
-  timeline.push({type:jsPsychFullscreen,fullscreen_mode:false});
+  timeline.push({type:jsPsychFullscreen,fullscreen_mode:false,on_finish:()=>{completed=true;}});
   await jsPsych.run(timeline);
 }
 main().catch(e=>{console.error(e);document.body.textContent='启动失败：'+e.message+'。请检查网络、文件路径和浏览器控制台。';});
