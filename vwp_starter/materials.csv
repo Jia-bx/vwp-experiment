@@ -1,6 +1,0 @@
-﻿item_id,phase,condition,target,competitor,distractor1,distractor2,audio,critical_onset_ms
-T01,main,semantic_related,images/rabbit.png,images/squirrel.png,images/key.png,images/shoe.png,audio/trial01.wav,
-T02,main,semantic_related,images/banana.png,images/grapes.png,images/scissors.png,images/clock.png,audio/trial02.wav,
-T03,main,semantic_related,images/car.png,images/train.png,images/mushroom.png,images/guitar.png,audio/trial03.wav,
-T04,main,semantic_related,images/teapot.png,images/cup.png,images/butterfly.png,images/book.png,audio/trial04.wav,
-T05,main,semantic_related,images/cap.png,images/scarf.png,images/fish.png,images/hammer.png,audio/trial05.wav,
