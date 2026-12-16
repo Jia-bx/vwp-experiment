@@ -1,7 +1,7 @@
 // VWP 线上预实验模板：请先填写 DataPipe Experiment ID。
 const DATAPIPE_ID = "VElnf3ROOuPe";
 const CONFIG = {fixation:500, preview:1000, audioWindow:4000, iti:500,
-  validationRadius:150, validationThreshold:70, maxCalibrationAttempts:2};
+  validationRadius:200, validationThreshold:50, maxCalibrationAttempts:2};
 const POS = ['tl','tr','bl','br'];
 const ROLES = ['target','competitor','distractor1','distractor2'];
 const POINTS = [[15,15],[50,15],[85,15],[15,50],[50,50],[85,50],[15,85],[50,85],[85,85]];
@@ -10,7 +10,7 @@ const VAL_POINTS = [[25,25],[75,25],[25,75],[75,75],[50,50]];
 function calibrationLayout(active){document.body.classList.toggle('vwp-calibration-layout',active);}
 const selectors = POS.map(p=>'#'+p);
 const gaze = [{type:jsPsychExtensionWebgazer,params:{targets:selectors}}];
-let attempts=0, passed=false, started=false, completed=false;
+let attempts=0, passed=false, started=false, completed=false, lastValidation=null;
 const pid = 'P-'+crypto.randomUUID();
 function stopCamera(){ try { window.webgazer.end(); } catch(e){ console.warn(e); } }
 function download(name, content, mime){
@@ -106,22 +106,31 @@ async function main(){
     if(completed)void upload();
     else status.textContent='实验未完整结束，未自动提交。如需保留测试记录，请使用备用下载。';
   }});
-  jsPsych.data.addProperties({participant:pid,study_version:'datapipe-pilot-1'});
+  jsPsych.data.addProperties({participant:pid,study_version:'datapipe-calibration-diagnostic-2'});
   const timeline=[];
   timeline.push({type:jsPsychHtmlButtonResponse,stimulus:'<h2>VWP 线上预实验</h2><p>接下来使用电脑摄像头估计注视位置。本实验将注视坐标与实验记录通过 DataPipe 传送至研究者的存储空间，不上传摄像头视频；不采集麦克风声音。</p><p>请在光线均匀的环境使用电脑，不要移动窗口或改变缩放。可随时关闭页面退出。</p>',choices:['同意并继续','退出'],on_finish:d=>{if(d.response===1)jsPsych.abortExperiment('您已退出测试。');else started=true;}});
   timeline.push({type:jsPsychPreload,images:[...new Set(rows.flatMap(r=>ROLES.map(k=>r[k])))],audio:[...new Set(rows.map(r=>r.audio))],show_progress_bar:true,continue_after_error:false});
-  timeline.push({type:jsPsychFullscreen,fullscreen_mode:true,message:'<p>进入全屏后，请勿调整窗口大小。</p>',button_label:'进入全屏'});
   timeline.push(page('<h2>摄像头授权</h2><p>请允许摄像头权限，并调整姿势，保持头部稳定。</p>'));
   timeline.push({type:jsPsychWebgazerInitCamera});
+  timeline.push({type:jsPsychFullscreen,fullscreen_mode:true,message:'<p>摄像头初始化完成。请点击下方按钮进入全屏，随后进行眼动校准。进入全屏后，请勿调整窗口大小。</p>',button_label:'进入全屏'});
   timeline.push({timeline:[
     page('<h2>九点校准</h2><p>请依次注视每个圆点，再点击它。不要只用鼠标寻找圆点。</p>'),
-    {type:jsPsychWebgazerCalibrate,calibration_points:POINTS,calibration_mode:'click',repetitions_per_point:2, on_start:()=>{calibrationLayout(true);jsPsych.extensions.webgazer.resetCalibration();},on_finish:()=>calibrationLayout(false)},
-    page('<h2>眼动验证</h2><p>请注视出现的圆点，不需要点击。</p>'),
-    {type:jsPsychWebgazerValidate,validation_points:VAL_POINTS,on_start:()=>calibrationLayout(true),roi_radius:CONFIG.validationRadius,show_validation_data:false,on_finish:d=>{
+    {type:jsPsychWebgazerCalibrate,calibration_points:POINTS,calibration_mode:'click',repetitions_per_point:1,randomize_calibration_order:true, on_start:()=>{calibrationLayout(true);jsPsych.extensions.webgazer.resetCalibration();},on_finish:()=>calibrationLayout(false)},
+    {...page('<h2>眼动验证</h2><p>请保持头部稳定，注视出现的圆点，不需要点击。</p>'),post_trial_gap:1000},
+    {type:jsPsychWebgazerValidate,validation_points:VAL_POINTS,on_start:()=>calibrationLayout(true),roi_radius:CONFIG.validationRadius,time_to_saccade:1000,validation_duration:2000,randomize_validation_order:false,show_validation_data:false,on_finish:d=>{
       calibrationLayout(false);
       attempts++;passed=Array.isArray(d.percent_in_roi)&&d.percent_in_roi.length===VAL_POINTS.length&&d.percent_in_roi.every(v=>Number.isFinite(v)&&v>=CONFIG.validationThreshold);
       d.calibration_pass=passed;d.calibration_attempt=attempts;
-    }}
+      d.validation_threshold=CONFIG.validationThreshold;d.validation_radius=CONFIG.validationRadius;
+      lastValidation=d;
+    }},
+    {type:jsPsychHtmlButtonResponse,stimulus:()=>{
+      const values=lastValidation?.percent_in_roi||[];
+      const points=['左上','右上','左下','右下','正中'];
+      const report=points.map((label,i)=>`<li>${label}：${Number.isFinite(values[i])?values[i].toFixed(1)+'%':'无有效数据'}（${Number.isFinite(values[i])&&values[i]>=CONFIG.validationThreshold?'达标':'未达标'}）</li>`).join('');
+      const rate=lastValidation?.samples_per_sec;
+      return `<h2>第 ${attempts} 次验证：${passed?'通过':'未通过'}</h2><p>容许半径 ${CONFIG.validationRadius} px；每点至少 ${CONFIG.validationThreshold}%</p><ul style="list-style:none;padding:0;line-height:1.7">${report}</ul><p>平均采样率：${Number.isFinite(rate)?rate.toFixed(1)+' Hz':'无有效数据'}</p><p>${passed?'可继续。':attempts<CONFIG.maxCalibrationAttempts?'请调整坐姿、光线，然后重新校准。':'验证未通过，后续只能用于流程测试。'}</p>`;
+    },choices:['继续']}
   ],loop_function:()=>!passed&&attempts<CONFIG.maxCalibrationAttempts});
   timeline.push({type:jsPsychHtmlButtonResponse,stimulus:()=>passed?'<h2>验证通过</h2><p>准备进行练习。</p>':'<h2>验证未通过</h2><p>本次只允许继续测试流程，不能视为有效正式实验数据。</p>',choices:['继续']});
   function buildTrial(r,shift){
