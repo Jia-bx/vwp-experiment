@@ -56,6 +56,29 @@ function page(html,choice='继续'){return {type:jsPsychHtmlButtonResponse,stimu
 function timed(stimulus,duration,extra={}){return {type:jsPsychHtmlKeyboardResponse,stimulus,choices:'NO_KEYS',trial_duration:duration,...extra};}
 function esc(s){return String(s).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');}
 async function main(){
+  // 设备限制：在加载材料、初始化 jsPsych 及摄像头之前检查。
+  const ua = navigator.userAgent || '';
+  const platform = navigator.userAgentData?.platform || navigator.platform || '';
+  const touchPoints = navigator.maxTouchPoints || 0;
+  const touchOnly = touchPoints > 0 &&
+    !window.matchMedia('(any-hover: hover)').matches &&
+    !window.matchMedia('(any-pointer: fine)').matches;
+  const mobileDevice = navigator.userAgentData?.mobile === true ||
+    /Android|iPhone|iPad|iPod|Mobile|Tablet|Windows Phone|IEMobile|BlackBerry|webOS|Opera Mini|Kindle|Silk/i.test(ua) ||
+    /Android|iOS|iPadOS/i.test(platform) ||
+    (/Mac/i.test(platform + ' ' + ua) && touchPoints > 1) || touchOnly;
+  if (mobileDevice) {
+    document.body.innerHTML = `
+      <main lang="zh-CN" style="position:fixed;inset:0;overflow:auto;box-sizing:border-box;background:white;color:#222;padding:24px;display:flex;align-items:center;justify-content:center;font:16px/1.8 system-ui,sans-serif;text-align:center;">
+        <section style="max-width:560px;width:100%;margin:auto;">
+          <h2 style="font-size:24px;line-height:1.5;">请使用电脑参与实验</h2>
+          <p>为了保证眼动数据的准确性，本实验仅支持使用台式电脑或笔记本电脑参与。</p>
+          <p>暂不支持手机及平板设备。请复制当前实验链接，在配有摄像头的电脑上打开。</p>
+          <p>推荐使用 Chrome 或 Microsoft Edge 浏览器。</p>
+        </section>
+      </main>`;
+    return;
+  }
   if(!window.isSecureContext||!navigator.mediaDevices)throw Error('请通过 localhost 或 HTTPS 打开，并使用有摄像头的电脑。');
   const res=await fetch('materials.csv'); if(!res.ok)throw Error('无法读取 materials.csv');
   const parsed=Papa.parse(await res.text(),{header:true,skipEmptyLines:'greedy',transformHeader:h=>h.replace(/^\uFEFF/,'').trim()});
